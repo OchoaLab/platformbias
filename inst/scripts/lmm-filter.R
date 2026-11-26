@@ -69,15 +69,14 @@ lmm_filter <- function(
         
         # stop loop when there are zero removals
         if ( count == 0 ) break
+        # Increment for next iteration
+        iter <- iter + 1
+        message( 'phase ', phase, ', iter ', iter )
         
         # plink removes SNPs
         plink_apply_edits( bim, input_data, platform_two_id_file )
         
-        # Increment for next iteration
-        iter <- iter + 1
-        
         # Run SAIGE
-        message( 'phase ', phase, ', iter ', iter )
         saige <- run_saige( platform_file, iid, platform_col )
     }
 
@@ -94,11 +93,10 @@ lmm_filter <- function(
         # at the beginning of phase2 only, reclassify SNPs that are currently "remove" and flippable as "flip" (to be further removed in subsequent iterations)
         bim$category[ bim$category == 'remove' & bim$revcomp ] <- 'flip'
 
-        # process flip and removal of SNPs, created new plink files
-        plink_apply_edits( bim, input_data, platform_two_id_file )
-        
         repeat { 
             message( 'phase ', phase, ', iter ', iter )
+            plink_apply_edits( bim, input_data, platform_two_id_file )
+            
             saige <- run_saige( platform_file, iid, platform_col )
 
             out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
@@ -106,13 +104,7 @@ lmm_filter <- function(
             count <- out$count
             iteration_summary <- out$iteration_summary
             
-            # stop loop when there are zero removals
             if ( count == 0 ) break
-            
-            # remove snps with plink
-            plink_apply_edits( bim, input_data, platform_two_id_file )
-
-            # Increment for next iteration
             iter <- iter + 1
         }
         
@@ -124,20 +116,24 @@ lmm_filter <- function(
 
         # at the beginning of phase 3, flip all loci we hadn't yet flipped otherwise
         # keep things we already determined to flip, but add to that flippable SNPs we kept but haven't flipped yet
-        # also exclude SNPs with FWD p-values that were NA (unclear how to decide whether to flip those or not), we'll keep
-        bim$category[ bim$revcomp & bim$category != 'remove' & !is.na( bim$pval_fwd ) ] <- 'flip'
+        # backup previous categories, to know what was edited
+        bim$category_ORIG <- bim$category
+        bim$category[ bim$revcomp & !is.na( bim$pval_fwd ) & is.na( bim$pval_rev ) ] <- 'flip'
         
-        # created new plink files with remaining flippable SNPs flipped, to test both orientations
-        plink_apply_edits( bim, input_data, platform_two_id_file )
+        repeat {
+            message( 'phase ', phase, ', iter ', iter )
+            plink_apply_edits( bim, input_data, platform_two_id_file )
         
-        message( 'phase ', phase, ', iter ', iter )
-        saige <- run_saige( platform_file, iid, platform_col )
-        
-        # perform the final classification!
-        out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
-        bim <- out$bim
-        count <- out$count
-        iteration_summary <- out$iteration_summary
+            saige <- run_saige( platform_file, iid, platform_col )
+            
+            out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
+            bim <- out$bim
+            count <- out$count
+            iteration_summary <- out$iteration_summary
+            
+            if ( count == 0 ) break
+            iter <- iter + 1
+        }
         
         # done with this file!
         unlink( platform_two_id_file )
@@ -221,6 +217,19 @@ run_saige <- function( platform_file, iid = 'IID', platform_col = 'PLATFORM', in
 update_pvals <- function( bim, saige_output_file, first ) {
     # read SAIGE summary statistics
     data <- read.table( saige_output_file, header = TRUE )
+    # we only use these two columns, subset to more easily add missing SNPs next!
+    data <- data[ , c( 'MarkerID', 'p.value' ) ]
+    
+    # make list of IDs that we expected in this data (not removed) but are missing in SAIGE output (because they were fixed, i.e. don't pass min_MAC=0.5 threshold, which is minimum mandated)
+    ids_expect <- bim$id[ bim$category != 'remove' ]
+    ids_missing <- setdiff( ids_expect, data$MarkerID )
+    # add the missing rows, all with the "best" p-values of 1
+    data <- rbind( data, data.frame( MarkerID = ids_missing, p.value = 1 ) )
+
+    # set NA p-values to 1 (makes most sense for harmonization problem, this regression NA is actually best outcome when genotypes are fixed across platforms).  This allows us to differentiate from cases we haven't tested yet (true NAs for this test).
+    # NOTE: since fixed loci are not tested, this many never happen unless errors are of a different nature.
+    data$p.value[ is.na( data$p.value ) ] <- 1
+    
     # removed loci keep their last p-value before removal, rest keep getting updates
     # flipped loci have rev p-values updated, other loci have forward p-values updated
     # assume SAIGE is the subset (due to removals); all SAIGE SNPs have to be in BIM
@@ -251,8 +260,12 @@ recategorize <- function( bim, pval, phase, iter, iteration_summary, saige_runti
     # mark changed cases as to which phase/iter the change happened in
     indexes <- bim$category != category_new
     # this is the only weird case where we flipped things that were previously keep, and if we switch them back to keep it shouldn't be counted as a new move (otherwise trivially all keeps of revcomp loci will count as edited)
-    if ( phase == 3 && iter == 0 )
-        indexes <- indexes & category_new != 'keep'
+    if ( phase == 3 && iter == 0 ) {
+        # here we started by flipping everything that was flippable, so actually flips we're keeping don't show up as being different!  Conversely, many flips that revert to keep are non-changes.  In this case only, counts are relative to the previous "ORIG" category, which doesn't exist in other phases/iters.
+        indexes <- bim$category_ORIG != category_new
+        # don't need this anymore
+        bim$category_ORIG <- NULL
+    }
     bim$phase[ indexes ] <- phase
     bim$iter[ indexes ] <- iter
     # number of changes, for log and determine convergence
