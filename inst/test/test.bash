@@ -36,3 +36,11 @@ time Rscript ../scripts/lmm-filter.R --bfile test --platform platform.txt -s 202
 Rscript compare_outputs.R --noflip
 Rscript validate_preds.R --noflip
 rm -r lmm-filter/
+
+
+## NO PHASE3 version!
+
+time Rscript ../scripts/lmm-filter.R --bfile test --platform platform.txt -s 2026 --nophase3
+Rscript compare_outputs.R --nophase3
+Rscript validate_preds.R
+rm -r lmm-filter/

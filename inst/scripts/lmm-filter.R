@@ -9,6 +9,7 @@ lmm_filter <- function(
                        pval = '1e-02',
                        dir_out = 'lmm-filter',
                        flip = TRUE,
+                       dophase3 = TRUE,
                        iid = 'IID',
                        fid = 'FID',
                        platform_col = 'PLATFORM'
@@ -110,29 +111,33 @@ lmm_filter <- function(
         
         ########################################################################
 
-        # start phase 3
-        phase <- 3
-        iter <- 0
+        if ( dophase3 ) {
 
-        # at the beginning of phase 3, flip all loci we hadn't yet flipped otherwise
-        # keep things we already determined to flip, but add to that flippable SNPs we kept but haven't flipped yet
-        # backup previous categories, to know what was edited
-        bim$category_ORIG <- bim$category
-        bim$category[ bim$revcomp & !is.na( bim$pval_fwd ) & is.na( bim$pval_rev ) ] <- 'flip'
-        
-        repeat {
-            message( 'phase ', phase, ', iter ', iter )
-            plink_apply_edits( bim, input_data, platform_two_id_file )
-        
-            saige <- run_saige( platform_file, iid, platform_col )
+            # start phase 3
+            phase <- 3
+            iter <- 0
+
+            # at the beginning of phase 3, flip all loci we hadn't yet flipped otherwise
+            # keep things we already determined to flip, but add to that flippable SNPs we kept but haven't flipped yet
+            # backup previous categories, to know what was edited
+            bim$category_ORIG <- bim$category
+            bim$category[ bim$revcomp & !is.na( bim$pval_fwd ) & is.na( bim$pval_rev ) ] <- 'flip'
             
-            out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
-            bim <- out$bim
-            count <- out$count
-            iteration_summary <- out$iteration_summary
-            
-            if ( count == 0 ) break
-            iter <- iter + 1
+            repeat {
+                message( 'phase ', phase, ', iter ', iter )
+                plink_apply_edits( bim, input_data, platform_two_id_file )
+                
+                saige <- run_saige( platform_file, iid, platform_col )
+                
+                out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
+                bim <- out$bim
+                count <- out$count
+                iteration_summary <- out$iteration_summary
+                
+                if ( count == 0 ) break
+                iter <- iter + 1
+            }
+
         }
         
         # done with this file!
@@ -368,6 +373,8 @@ option_list = list(
                 help = "P-value threshold for identifying significant snps, and exact name of output subdirectory (default 1e-02)", metavar = "character"),
     make_option("--noflip", action = "store_true", default = FALSE,
                 help = "Run phase 1 only (removals only, no flips).  This is best for data where reverse-complement strand flips are not expected, such as whole-genome sequencing.  (Flips are often expected in genotyping array data.)"),
+    make_option("--nophase3", action = "store_true", default = FALSE,
+                help = "Do not run phase 3, meaning don't try flipping loci with insignificant forward p-values.  This ends up flipping too many loci that shouldn't be flipped, unclear why p-values don't behave as expected."),
     make_option("--iid", type = "character", default = 'IID',
                 help = "Name of individual ID column in platform file (default IID)", metavar = "character"),
     make_option("--fid", type = "character", default = 'FID',
@@ -385,6 +392,7 @@ pval <- opt$pval
 dir_out <- opt$dir_out
 seed <- opt$seed
 flip <- !opt$noflip
+dophase3 <- !opt$nophase3
 iid <- opt$iid
 fid <- opt$fid
 platform_col <- opt$platform_col
@@ -403,4 +411,4 @@ script_path <- sub(file_arg, "", initial_options[grep(file_arg, initial_options)
 script_dir <- normalizePath( dirname(script_path) )
 
 # global vars: seed, script_dir
-lmm_filter( input_data, platform_file, pval = pval, dir_out = dir_out, flip = flip, iid = iid, fid = fid, platform_col = platform_col )
+lmm_filter( input_data, platform_file, pval = pval, dir_out = dir_out, flip = flip, iid = iid, fid = fid, platform_col = platform_col, dophase3 = dophase3 )
