@@ -10,6 +10,7 @@ lmm_filter <- function(
                        dir_out = 'lmm-filter',
                        flip = TRUE,
                        dophase3 = TRUE,
+                       continuous_phase2 = FALSE,
                        iid = 'IID',
                        fid = 'FID',
                        platform_col = 'PLATFORM'
@@ -62,54 +63,35 @@ lmm_filter <- function(
     # create summary file and record 'remove' for each iteration
     iteration_summary <- NULL
 
-    repeat {
-        out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
-        bim <- out$bim
-        count <- out$count
-        iteration_summary <- out$iteration_summary
-        
-        # stop loop when there are zero removals
-        if ( count == 0 ) break
-        # Increment for next iteration
-        iter <- iter + 1
-        message( 'phase ', phase, ', iter ', iter )
-        
-        # plink removes SNPs
-        plink_apply_edits( bim, input_data, platform_two_id_file )
-        
-        # Run SAIGE
-        saige <- run_saige( platform_file, iid, platform_col )
-    }
-
-    if ( flip ) {
-        ########################################################################
-
-        # start phase 2
-        phase <- 2
-        iter <- 0
+    # default to old loop if we don't want flips
+    if ( continuous_phase2 && flip ) {
+        # this version isn't well harmonized with the old loop with separate phases 1-2
+        # there's a lot of redundancy, hopefully there's a clear winner
 
         # one time, create file that assists flips with plink2
+        # (remember we already determined flip=TRUE)
         platform_two_id_file <- make_platform_two_ids_file( platform_file, iid, fid, platform_col )
 
-        # at the beginning of phase2 only, reclassify SNPs that are currently "remove" and flippable as "flip" (to be further removed in subsequent iterations)
-        bim$category[ bim$category == 'remove' & bim$revcomp ] <- 'flip'
-
-        repeat { 
-            message( 'phase ', phase, ', iter ', iter )
-            plink_apply_edits( bim, input_data, platform_two_id_file )
-            
-            saige <- run_saige( platform_file, iid, platform_col )
-
-            out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
+        repeat {
+            out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary, continuous_phase2 )
             bim <- out$bim
             count <- out$count
             iteration_summary <- out$iteration_summary
             
+            # stop loop when there are zero removals
             if ( count == 0 ) break
+            # Increment for next iteration
             iter <- iter + 1
+            message( 'phase ', phase, ', iter ', iter )
+            
+            # plink removes SNPs
+            plink_apply_edits( bim, input_data, platform_two_id_file )
+            
+            # Run SAIGE
+            saige <- run_saige( platform_file, iid, platform_col )
         }
-        
-        ########################################################################
+
+        # NOTE: skips from phase1 to 3, nothing will be marked as phase 2 edits
 
         if ( dophase3 ) {
 
@@ -129,7 +111,7 @@ lmm_filter <- function(
                 
                 saige <- run_saige( platform_file, iid, platform_col )
                 
-                out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
+                out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary, continuous_phase2 )
                 bim <- out$bim
                 count <- out$count
                 iteration_summary <- out$iteration_summary
@@ -142,6 +124,90 @@ lmm_filter <- function(
         
         # done with this file!
         unlink( platform_two_id_file )
+
+    } else {
+
+        repeat {
+            out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
+            bim <- out$bim
+            count <- out$count
+            iteration_summary <- out$iteration_summary
+            
+            # stop loop when there are zero removals
+            if ( count == 0 ) break
+            # Increment for next iteration
+            iter <- iter + 1
+            message( 'phase ', phase, ', iter ', iter )
+            
+            # plink removes SNPs
+            plink_apply_edits( bim, input_data ) # , platform_two_id_file )
+            
+            # Run SAIGE
+            saige <- run_saige( platform_file, iid, platform_col )
+        }
+
+        if ( flip ) {
+            ########################################################################
+
+            # start phase 2
+            phase <- 2
+            iter <- 0
+
+            # one time, create file that assists flips with plink2
+            platform_two_id_file <- make_platform_two_ids_file( platform_file, iid, fid, platform_col )
+
+            # at the beginning of phase2 only, reclassify SNPs that are currently "remove" and flippable as "flip" (to be further removed in subsequent iterations)
+            bim$category[ bim$category == 'remove' & bim$revcomp ] <- 'flip'
+
+            repeat { 
+                message( 'phase ', phase, ', iter ', iter )
+                plink_apply_edits( bim, input_data, platform_two_id_file )
+                
+                saige <- run_saige( platform_file, iid, platform_col )
+
+                out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
+                bim <- out$bim
+                count <- out$count
+                iteration_summary <- out$iteration_summary
+                
+                if ( count == 0 ) break
+                iter <- iter + 1
+            }
+            
+            ########################################################################
+
+            if ( dophase3 ) {
+
+                # start phase 3
+                phase <- 3
+                iter <- 0
+
+                # at the beginning of phase 3, flip all loci we hadn't yet flipped otherwise
+                # keep things we already determined to flip, but add to that flippable SNPs we kept but haven't flipped yet
+                # backup previous categories, to know what was edited
+                bim$category_ORIG <- bim$category
+                bim$category[ bim$revcomp & !is.na( bim$pval_fwd ) & is.na( bim$pval_rev ) ] <- 'flip'
+                
+                repeat {
+                    message( 'phase ', phase, ', iter ', iter )
+                    plink_apply_edits( bim, input_data, platform_two_id_file )
+                    
+                    saige <- run_saige( platform_file, iid, platform_col )
+                    
+                    out <- update_pvals_and_recategorize( phase, iter, pval, bim, saige, iteration_summary )
+                    bim <- out$bim
+                    count <- out$count
+                    iteration_summary <- out$iteration_summary
+                    
+                    if ( count == 0 ) break
+                    iter <- iter + 1
+                }
+
+            }
+            
+            # done with this file!
+            unlink( platform_two_id_file )
+        }
     }
 
     # write summary data, now that it is complete!
@@ -259,9 +325,16 @@ update_pvals <- function( bim, saige_output_file, first ) {
 }
 
 # "recategorize" all loci according to their new p-values
-recategorize <- function( bim, pval, phase, iter, iteration_summary, saige_runtime ) {
+recategorize <- function( bim, pval, phase, iter, iteration_summary, saige_runtime, continuous_phase2 ) {
     # recategorize using package function!
     category_new <- filter_category( bim, pval )
+    if ( continuous_phase2 ) {
+        # try flipping instead of removing flippable loci with significant FWD and missing REV p-values
+        # temporarily add to data frame for simplicity
+        #bim$category_new <- category_new
+        indexes <- category_new == 'remove' & bim$revcomp & is.na( bim$pval_rev )
+        category_new[ indexes ] <- 'flip'
+    }
     # mark changed cases as to which phase/iter the change happened in
     indexes <- bim$category != category_new
     # this is the only weird case where we flipped things that were previously keep, and if we switch them back to keep it shouldn't be counted as a new move (otherwise trivially all keeps of revcomp loci will count as edited)
@@ -294,9 +367,9 @@ recategorize <- function( bim, pval, phase, iter, iteration_summary, saige_runti
 }
 
 # these always happen together
-update_pvals_and_recategorize <- function( phase, iter, pval, bim, saige, iteration_summary ) {
+update_pvals_and_recategorize <- function( phase, iter, pval, bim, saige, iteration_summary, continuous_phase2 = FALSE ) {
     bim <- update_pvals( bim, saige$file, phase == 1 && iter == 0 )
-    recategorize( bim, pval, phase, iter, iteration_summary, saige$time )
+    recategorize( bim, pval, phase, iter, iteration_summary, saige$time, continuous_phase2 )
 }
 
 # make flip ID file (really platform 2 IDs)
@@ -375,6 +448,8 @@ option_list = list(
                 help = "Run phase 1 only (removals only, no flips).  This is best for data where reverse-complement strand flips are not expected, such as whole-genome sequencing.  (Flips are often expected in genotyping array data.)"),
     make_option("--nophase3", action = "store_true", default = FALSE,
                 help = "Do not run phase 3, meaning don't try flipping loci with insignificant forward p-values.  This ends up flipping too many loci that shouldn't be flipped, unclear why p-values don't behave as expected."),
+    make_option("--continuous_phase2", action = "store_true", default = FALSE,
+                help = "Flip flippable loci as soon as they are removed in the forward orientation, instead of waiting until phase2."),
     make_option("--iid", type = "character", default = 'IID',
                 help = "Name of individual ID column in platform file (default IID)", metavar = "character"),
     make_option("--fid", type = "character", default = 'FID',
@@ -393,6 +468,7 @@ dir_out <- opt$dir_out
 seed <- opt$seed
 flip <- !opt$noflip
 dophase3 <- !opt$nophase3
+continuous_phase2 <- opt$continuous_phase2
 iid <- opt$iid
 fid <- opt$fid
 platform_col <- opt$platform_col
@@ -411,4 +487,4 @@ script_path <- sub(file_arg, "", initial_options[grep(file_arg, initial_options)
 script_dir <- normalizePath( dirname(script_path) )
 
 # global vars: seed, script_dir
-lmm_filter( input_data, platform_file, pval = pval, dir_out = dir_out, flip = flip, iid = iid, fid = fid, platform_col = platform_col, dophase3 = dophase3 )
+lmm_filter( input_data, platform_file, pval = pval, dir_out = dir_out, flip = flip, iid = iid, fid = fid, platform_col = platform_col, dophase3 = dophase3, continuous_phase2 = continuous_phase2 )

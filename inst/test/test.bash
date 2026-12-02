@@ -41,6 +41,20 @@ rm -r lmm-filter/
 ## NO PHASE3 version!
 
 time Rscript ../scripts/lmm-filter.R --bfile test --platform platform.txt -s 2026 --nophase3
-Rscript compare_outputs.R --nophase3
+Rscript compare_outputs.R -e NO-PHASE3
+Rscript validate_preds.R
+rm -r lmm-filter/
+
+## CONTINUOUS PHASE2 version!
+
+time Rscript ../scripts/lmm-filter.R --bfile test --platform platform.txt -s 2026 --continuous_phase2
+Rscript compare_outputs.R -e CONTINUOUS-PHASE2
+Rscript validate_preds.R
+rm -r lmm-filter/
+
+# REPEAT without phase3...
+
+time Rscript ../scripts/lmm-filter.R --bfile test --platform platform.txt -s 2026 --continuous_phase2 --nophase3
+Rscript compare_outputs.R -e CONTINUOUS-PHASE2-NO-PHASE3
 Rscript validate_preds.R
 rm -r lmm-filter/
